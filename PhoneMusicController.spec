@@ -1,5 +1,36 @@
 # -*- mode: python ; coding: utf-8 -*-
+from pathlib import Path
+
+from PIL import Image, ImageChops, ImageDraw
+from PyInstaller.building.splash import Splash
+from PyInstaller.config import CONF
 from PyInstaller.utils.hooks import collect_all, collect_submodules
+
+# 启动图设置（修改后重新打包即可生效）。
+SPLASH_IMAGE = 'assets/startup_splash.png'  # 原始 PNG，相对于项目目录
+SPLASH_MAX_SIZE = (500, 350)                # 最大宽、高（像素），等比缩放
+SPLASH_CORNER_RADIUS = 22                   # 圆角半径（像素），0 为直角
+
+
+def prepare_splash():
+    with Image.open(Path(SPECPATH) / SPLASH_IMAGE) as source:
+        image = source.convert('RGBA')
+    image.thumbnail(SPLASH_MAX_SIZE, Image.Resampling.LANCZOS)
+
+    mask = Image.new('L', image.size, 255)
+    radius = min(SPLASH_CORNER_RADIUS, min(image.size) // 2)
+    if radius > 0:
+        mask = Image.new('L', image.size, 0)
+        ImageDraw.Draw(mask).rounded_rectangle(
+            (0, 0, image.width - 1, image.height - 1), radius=radius, fill=255
+        )
+    # Windows 启动屏使用色键透明，二值化可避免边缘出现品红色描边。
+    alpha = ImageChops.multiply(image.getchannel('A'), mask)
+    image.putalpha(alpha.point(lambda value: 255 if value >= 128 else 0))
+    output = Path(CONF['workpath']) / 'startup_splash_rounded.png'
+    image.save(output)
+    return output
+
 
 datas = []
 binaries = []
@@ -47,11 +78,16 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 
+# 由引导程序在单文件 EXE 解包时显示启动图，而不是等到 Qt 加载完成。
+splash = Splash(prepare_splash(), a.binaries, a.datas, max_img_size=SPLASH_MAX_SIZE)
+
 exe = EXE(
     pyz,
     a.scripts,
     a.binaries,
     a.datas,
+    splash,
+    splash.binaries,
     [],
     name='PhoneMusicController',
     icon='music.ico',

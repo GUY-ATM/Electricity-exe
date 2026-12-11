@@ -28,8 +28,8 @@ CAPTURE_HINT = (f"{BINDING_GUIDE}左键用于界面操作，不参与绑定；"
 
 # ESP32 卡片在"没连上"时的说明。连上后会换成"已连接 xxx，下次跳过扫描"，
 # 断开/掉线再换回来 —— 两个状态共用一个常量，免得两处文案各写一遍。
-BLE_HINT_DEFAULT = ("点「连接」即可：程序会先直连上次的屏幕，连不上就自动扫描附近的 ESP32"
-                    "（广播名含 BATT）并连上最近那台，全程不需要选设备、不需要数据线。")
+BLE_HINT_DEFAULT = ("选择 ESP32S3 时会自动连接：先试上次的屏幕，连不上就扫描附近的 XiaoE。"
+                    "如果连接失败，可点「连接」重试。")
 
 
 def money_font_size(label, size=36):
@@ -189,7 +189,7 @@ class DevicePage(BasePage):
             "ESP32S3 桌面摆件", ESP_TIP,
             resource_path(os.path.join("assets", "device_esp32.png")),
             accent_light="#d97316", accent_dark="#ffa94d", parent=page)
-        self.espCard.clicked.connect(lambda: self.show_panel("esp"))
+        self.espCard.clicked.connect(self._open_esp_panel)
         self.cardsHost = CardsHost([self.phoneCard, self.espCard], page)
         v.addWidget(self.cardsHost, 1)
         return page
@@ -303,6 +303,10 @@ class DevicePage(BasePage):
         return page
 
     # ---- 切换 ---------------------------------------------------------
+    def _open_esp_panel(self):
+        self.show_panel("esp")
+        self.ctl.ble_auto_connect()
+
     def show_panel(self, key, animate=True):
         """切到选择页 / 手机设置 / ESP32 设置。key 为 None 时回到选择页。
 
@@ -645,6 +649,12 @@ class SettingsPage(BasePage):
         self.topCard.setChecked(bool(self.ctl.cfg.get("topmost", False)))
         self.topCard.checkedChanged.connect(self.ctl.set_topmost)
         group.addSettingCard(self.topCard)
+        self.reconnectCard = SwitchSettingCard(
+            _ICON_BLUETOOTH, "ESP32 掉线自动重连",
+            "意外掉线后自动扫描原设备；手动断开不会重连", parent=group)
+        self.reconnectCard.setChecked(bool(self.ctl.cfg.get("ble_auto_reconnect", True)))
+        self.reconnectCard.checkedChanged.connect(self.ctl.set_ble_auto_reconnect)
+        group.addSettingCard(self.reconnectCard)
         self.vBoxLayout.addWidget(group)
 
         hookGroup = SettingCardGroup("输入处理", self.view)

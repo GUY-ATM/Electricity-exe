@@ -137,6 +137,7 @@ DEFAULT_CONFIG = {
     "topmost": False,        # 窗口置顶（默认关闭：置顶会挡住其它程序，见 main_window 的说明）
     "theme": "auto",         # 界面主题：auto / light / dark（新增项，不影响旧字段）
     "ble_device": "",        # ESP32 的 BLE MAC 地址（空则每次扫描选择）
+    "ble_auto_reconnect": True,  # ESP32 意外掉线后自动扫描重连
 }
 
 cfg = dict(DEFAULT_CONFIG)

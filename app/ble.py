@@ -43,8 +43,8 @@ OP_STOP = 0x06
 OP_MUTE = 0x08
 OP_REQUEST_STATE = 0x10
 
-# 扫描时按本地名过滤：ESP32 广播名含 "BATT" 前缀
-NAME_FILTER = "BATT"
+# 按固件广播名匹配，允许设备名带后缀。
+NAME_FILTER = "XiaoE"
 
 # 给 opcode 起中文名，供日志/界面显示
 OP_LABELS = {
@@ -126,13 +126,12 @@ class BleController:
         out = []
         for dev, adv in devices.values():
             name = adv.local_name or dev.name or ""
-            # 优先按本地名含 BATT 过滤；名字缺失的设备也列出来，附上地址
-            if NAME_FILTER.upper() in (name or "").upper():
+            if name.casefold().startswith(NAME_FILTER.casefold()):
                 out.append({"name": name, "address": dev.address})
         return out
 
     def scan(self, timeout=8.0):
-        """同步扫描，返回 [{name, address}, ...]（只含名字带 BATT 的设备）。"""
+        """同步扫描，返回 [{name, address}, ...]（只含广播名以XiaoE开头的设备）。"""
         self.start()
         res = self._run(self._scan(timeout))
         return res if res is not None else []
@@ -238,6 +237,8 @@ class BleController:
         不一致，再统一走 set_ble_connected()。这样所有 UI 变更仍然只发生在
         主线程，和原来的状态流转方式保持一致。
         """
+        if client is not self._client:
+            return
         self.connected = False
         self._cmd_char = None
         self._state_char = None
@@ -270,7 +271,8 @@ class BleController:
     def disconnect(self):
         if self._loop is None:
             return
-        asyncio.run_coroutine_threadsafe(self._disconnect(), self._loop)
+        # 后台命令线程等断开完成，再处理下一次连接。
+        self._run(self._disconnect())
 
     # ------------------------------------------------------------------
     # 命令
@@ -316,7 +318,7 @@ def stop():
 
 
 def scan(timeout=8.0):
-    """扫描附近广播名含 BATT 的 ESP32，返回 [{name, address}, ...]。"""
+    """扫描附近广播名以XiaoE开头的 ESP32，返回 [{name, address}, ...]。"""
     return _controller.scan(timeout)
 
 

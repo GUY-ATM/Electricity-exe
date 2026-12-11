@@ -73,7 +73,7 @@ def _ble_volume_step(delta):
                 else f"BLE 下发失败：{last_out}")
 
 
-def _ble_discover(saved, progress):
+def _ble_discover(saved, progress, *, only_saved=False):
     """扫描附近的 ESP32，优先选上一次连过的那台。
 
     返回 ({name, address}, "") 或 (None, 失败原因)。
@@ -84,10 +84,12 @@ def _ble_discover(saved, progress):
     except Exception as e:
         return None, f"扫描失败：{e}"
     if not devices:
-        return None, "附近没有发现 ESP32（广播名含 BATT），请确认屏幕已上电"
+        return None, "附近没有发现 XiaoE，请确认屏幕已上电"
     low = (saved or "").lower()
-    pick = next((d for d in devices if d["address"].lower() == low), devices[0])
-    return pick, ""
+    pick = next((d for d in devices if d["address"].lower() == low), None)
+    if pick is None and only_saved:
+        return None, "未发现刚断开的 XiaoE"
+    return pick or devices[0], ""
 
 
 def _ble_auto_connect(progress):
@@ -113,6 +115,28 @@ def _ble_auto_connect(progress):
     ok, out = ble.connect(pick["address"], timeout=25.0)
     if not ok:
         return False, out or "连接失败", ""
+    return True, label, pick["address"]
+
+
+def _ble_reconnect(progress, cancelled):
+    """先扫描，并且只尝试恢复刚才掉线的设备，不误连到另一台 XiaoE。"""
+    if cancelled.is_set():
+        return False, "已停止自动重连", ""
+    saved = (cfg.get("ble_device") or "").strip()
+    pick, err = _ble_discover(saved, progress, only_saved=True)
+    if cancelled.is_set():
+        return False, "已停止自动重连", ""
+    if pick is None:
+        return False, err, ""
+    label = pick.get("name") or pick["address"]
+    progress(f"正在重新连接 {label}…")
+    ok, out = ble.connect(pick["address"], timeout=25.0)
+    if cancelled.is_set():
+        if ok:
+            ble.disconnect()
+        return False, "已停止自动重连", ""
+    if not ok or not ble.is_connected():
+        return False, out or "重连后链路已断开", ""
     return True, label, pick["address"]
 
 
@@ -211,21 +235,23 @@ def worker_loop():
             ok, out = adb.list_devices()
             result_q.put(("检测设备", ok, out))
         # ---- BLE（ESP32 直连）----
-        # 界面上 ESP32 只有一个「连接」按钮，所以这里也只有一条自动发现命令：
-        # 手动扫描/手动选地址的入口已经合并进这条，不再单独保留。
-        elif kind == "ble_auto_connect":
+        elif kind in ("ble_auto_connect", "ble_reconnect"):
             # 扫描 + 选中 + 连接全在这一条命令里完成；中间步骤通过
             # result_q 的 "BLE进度" 推回去，用户能看到它在动。
             def progress(text):
                 result_q.put(("BLE进度", True, text))
 
-            ok, out, addr = _ble_auto_connect(progress)
+            reconnect = kind == "ble_reconnect"
+            if reconnect:
+                ok, out, addr = _ble_reconnect(progress, item[1])
+            else:
+                ok, out, addr = _ble_auto_connect(progress)
             BLE_CONNECTED["ok"] = ok
             _ble_vol_last[0] = 0  # 换设备后重置音量基准，避免 delta 算错
-            if ok:
+            if ok and not reconnect:
                 cfg["ble_device"] = addr.strip()
                 save_config()
-            result_q.put(("BLE连接", ok, out))
+            result_q.put(("BLE重连" if reconnect else "BLE连接", ok, out))
         elif kind == "ble_disconnect":
             ble.disconnect()
             BLE_CONNECTED["ok"] = False

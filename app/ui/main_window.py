@@ -4,6 +4,7 @@
 import ctypes
 import os
 import time
+from threading import Event
 
 from PyQt5.QtCore import QEvent, Qt, QTimer
 from PyQt5.QtGui import QColor, QIcon
@@ -48,6 +49,8 @@ class MainWindow(FluentWindow):
 
     MAX_WIDTH = 1180
     MAX_HEIGHT = 860
+    BLE_RECONNECT_INITIAL_MS = 6500
+    BLE_RECONNECT_RETRY_MS = 10000
 
     def __init__(self):
         super().__init__()
@@ -102,6 +105,11 @@ class MainWindow(FluentWindow):
         self._ble_state_seen = False
         # 自动发现/连接进行中：挡住连点（后台是单线程，排队只会互相打架）
         self._ble_busy = False
+        self._ble_manual_disconnect = False
+        self._ble_reconnect_cancel = None
+        self._ble_reconnect_timer = QTimer(self)
+        self._ble_reconnect_timer.setSingleShot(True)
+        self._ble_reconnect_timer.timeout.connect(self._try_ble_reconnect)
         self.log("托盘图标：%s" % ("已在通知区域显示，鼠标悬停可滚轮调音量"
                                 if TrayIcon.is_available() else "系统通知区域不可用"))
 
@@ -153,15 +161,43 @@ class MainWindow(FluentWindow):
         连一台"约 20 秒，不禁用按钮的话连点会在后台排起一串互相打架的
         连接任务（蓝牙栈只会越来越乱）。真正的收尾在 set_ble_connected。
         """
-        if BLE_CONNECTED["ok"] or self._ble_busy:
+        if BLE_CONNECTED["ok"] or self._ble_busy or self._ble_manual_disconnect:
             return
+        self._ble_reconnect_timer.stop()
         self._ble_busy = True
         self.devicePage.set_ble_busy(True)
         self.devicePage.set_ble_status("正在发现并连接…", "#c8a400")
         self.log("开始自动发现 ESP32：先试上次的地址，失败则扫描附近设备")
         cmd_q.put(("ble_auto_connect",))
 
+    def set_ble_auto_reconnect(self, enabled):
+        self.set_option("ble_auto_reconnect", enabled)
+        if not enabled:
+            waiting = self._ble_reconnect_timer.isActive()
+            self._ble_reconnect_timer.stop()
+            if self._ble_reconnect_cancel is not None:
+                self._ble_reconnect_cancel.set()
+            elif waiting:
+                self.devicePage.set_ble_status("连接已断开", "#8a8a8a")
+
+    def _schedule_ble_reconnect(self, delay_ms):
+        self.devicePage.set_ble_status("等待自动重连…", "#c8a400")
+        self._ble_reconnect_timer.start(delay_ms)
+
+    def _try_ble_reconnect(self):
+        if (not self.cfg.get("ble_auto_reconnect", True) or BLE_CONNECTED["ok"]
+                or self._ble_busy or self._ble_manual_disconnect):
+            return
+        self._ble_busy = True
+        self._ble_reconnect_cancel = Event()
+        self.devicePage.set_ble_busy(True)
+        self.devicePage.set_ble_status("正在自动重连…", "#c8a400")
+        cmd_q.put(("ble_reconnect", self._ble_reconnect_cancel))
+
     def ble_disconnect(self):
+        self._ble_reconnect_timer.stop()
+        self._ble_manual_disconnect = True
+        self.devicePage.set_ble_busy(True)
         cmd_q.put(("ble_disconnect",))
 
     def ble_cmd(self, opcode):
@@ -456,9 +492,14 @@ class MainWindow(FluentWindow):
         # BLE 掉线（ESP32 掉电 / 走出范围）：托盘与 ESP 页要跟着变。
         # 少了这一步，"已连接"会一直挂着，热键发出去全部失败，
         # 用户只会觉得"按键没反应"，看不出是链路断了。
-        if BLE_CONNECTED["ok"] and not ble.is_connected():
+        if (BLE_CONNECTED["ok"] and not self._ble_busy and not self._ble_manual_disconnect
+                and not ble.is_connected()):
             self.set_ble_connected(False, "连接已断开")
-            self.log("ESP32 连接已断开（掉电或超出范围），需要时请重新连接")
+            if self.cfg.get("ble_auto_reconnect", True):
+                self.log("ESP32 意外掉线，即将扫描并重新连接")
+                self._schedule_ble_reconnect(self.BLE_RECONNECT_INITIAL_MS)
+            else:
+                self.log("ESP32 意外掉线，自动重连已关闭，可手动连接")
         # 手机上报的新状态帧：绝对音量、播放态都从这一条来
         ver = ble.state_version()
         if ver != self._ble_state_ver:
@@ -516,10 +557,24 @@ class MainWindow(FluentWindow):
             # 用户就知道程序没卡死 —— 蓝牙扫描本身最长要 6 秒。
             self.devicePage.set_ble_status(msg or "处理中…", "#c8a400")
             self.log(msg or "")
-        elif label == "BLE连接":
+        elif label in ("BLE连接", "BLE重连"):
+            reconnect = label == "BLE重连"
+            if reconnect:
+                cancelled = self._ble_reconnect_cancel.is_set()
+                self._ble_reconnect_cancel = None
+                if cancelled and ok:
+                    self.ble_disconnect()
+                    return
+                if not ok:
+                    self.set_ble_connected(False, "连接已断开")
+                    if not cancelled and self.cfg.get("ble_auto_reconnect", True):
+                        self.log(f"ESP32 重连未成功：{msg}；10 秒后再试")
+                        self._schedule_ble_reconnect(self.BLE_RECONNECT_RETRY_MS)
+                    return
             if ok:
                 self.set_ble_connected(True, "ESP32 已连接")
-                self.devicePage.show_panel("esp")
+                if not reconnect:
+                    self.devicePage.show_panel("esp")
                 mtu = ble.mtu_size()
                 # MTU 直接决定状态帧能不能发下来（固件在 len > MTU-3 时不发），
                 # 一直显示"--%"时先看这一行
@@ -528,13 +583,15 @@ class MainWindow(FluentWindow):
                 self.devicePage.set_ble_hint(
                     f"已连接 {msg or self.cfg.get('ble_device', '')}。"
                     "下次点「连接」会直接连它、跳过扫描；换了屏幕或主板才会重新扫描。")
-                self.toast("连接成功", "ESP32 已连接，可用热键切歌、托盘滚轮调音量")
+                if not reconnect:
+                    self.toast("连接成功", "ESP32 已连接，可用热键切歌、托盘滚轮调音量")
             else:
                 self.set_ble_connected(False, "连接失败")
                 self.log(f"BLE 连接失败：{msg}")
                 self.toast("连接失败", msg or "请确认屏幕已上电并在附近", success=False,
                            duration=4000)
         elif label == "BLE断开":
+            self._ble_manual_disconnect = False
             self.set_ble_connected(False, "未连接")
             self.log("已断开 ESP32")
         elif label.startswith("BLE "):

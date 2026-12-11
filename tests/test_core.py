@@ -266,5 +266,95 @@ class TrayWheelTest(unittest.TestCase):
             input_hooks.TRAY_RECT["rect"] = old
 
 
+class BleReconnectTest(unittest.TestCase):
+    def test_scans_and_connects_only_previously_connected_device(self):
+        from threading import Event
+        from unittest.mock import Mock, patch
+        from app import worker
+
+        devices = [{"name": "XiaoE Other", "address": "CC:DD"},
+                   {"name": "XiaoE", "address": "aa:bb"}]
+        with patch.dict(worker.cfg, {"ble_device": "AA:BB"}), \
+                patch.object(worker.ble, "scan", return_value=devices) as scan, \
+                patch.object(worker.ble, "connect", return_value=(True, "")) as connect, \
+                patch.object(worker.ble, "is_connected", return_value=True):
+            self.assertEqual(worker._ble_reconnect(Mock(), Event()), (True, "XiaoE", "aa:bb"))
+            scan.assert_called_once()
+            connect.assert_called_once_with("aa:bb", timeout=25.0)
+            connect.reset_mock()
+            scan.return_value = devices[:1]
+            self.assertFalse(worker._ble_reconnect(Mock(), Event())[0])
+            connect.assert_not_called()
+
+    def test_disabling_during_scan_prevents_connection(self):
+        from threading import Event
+        from unittest.mock import Mock, patch
+        from app import worker
+
+        cancelled = Event()
+
+        def scan(**kwargs):
+            cancelled.set()
+            return [{"name": "XiaoE", "address": "AA:BB"}]
+
+        with patch.dict(worker.cfg, {"ble_device": "AA:BB"}), \
+                patch.object(worker.ble, "scan", side_effect=scan), \
+                patch.object(worker.ble, "connect") as connect:
+            self.assertFalse(worker._ble_reconnect(Mock(), cancelled)[0])
+            connect.assert_not_called()
+
+    def test_reconnect_schedules_retry_and_respects_switch_and_manual_disconnect(self):
+        from unittest.mock import Mock, patch
+        from app.ui import main_window as ui
+
+        class Controller:
+            poll = ui.MainWindow.poll
+            handle_result = ui.MainWindow.handle_result
+            _try_ble_reconnect = ui.MainWindow._try_ble_reconnect
+            set_ble_auto_reconnect = ui.MainWindow.set_ble_auto_reconnect
+            ble_disconnect = ui.MainWindow.ble_disconnect
+            BLE_RECONNECT_INITIAL_MS = ui.MainWindow.BLE_RECONNECT_INITIAL_MS
+            BLE_RECONNECT_RETRY_MS = ui.MainWindow.BLE_RECONNECT_RETRY_MS
+
+            def set_ble_connected(self, ok, status):
+                ui.BLE_CONNECTED["ok"] = ok
+                self._ble_busy = False
+
+        ctl = Controller()
+        ctl.cfg = {"ble_auto_reconnect": True}
+        ctl.set_option = ctl.cfg.__setitem__
+        ctl._ble_busy = ctl._ble_manual_disconnect = False
+        ctl._ble_reconnect_cancel = None
+        ctl._ble_reconnect_timer = Mock()
+        ctl._schedule_ble_reconnect = Mock()
+        ctl.devicePage = ctl.log = Mock()
+        ctl._ble_state_ver = ctl._tick = 0
+        with patch.dict(ui.BLE_CONNECTED, {"ok": True}), \
+                patch.object(ui.ble, "is_connected", return_value=False), \
+                patch.object(ui.ble, "state_version", return_value=0), \
+                patch.object(ui, "cmd_q") as queue:
+            ctl.poll()
+            ctl._schedule_ble_reconnect.assert_called_once_with(6500)
+            ctl._try_ble_reconnect()
+            token = ctl._ble_reconnect_cancel
+            queue.put.assert_called_once_with(("ble_reconnect", token))
+            ctl.handle_result("BLE重连", False, "no device")
+            ctl._schedule_ble_reconnect.assert_called_with(10000)
+            ctl._try_ble_reconnect()
+            token = ctl._ble_reconnect_cancel
+            ctl.set_ble_auto_reconnect(False)
+            self.assertTrue(token.is_set())
+            ctl._schedule_ble_reconnect.reset_mock()
+            ctl.handle_result("BLE重连", False, "cancelled")
+            ctl._schedule_ble_reconnect.assert_not_called()
+            ctl.set_ble_auto_reconnect(True)
+            ui.BLE_CONNECTED["ok"] = True
+            ctl.ble_disconnect()
+            ctl.poll()
+            ctl.handle_result("BLE断开", True, "")
+            ctl.poll()
+            ctl._schedule_ble_reconnect.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

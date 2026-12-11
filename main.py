@@ -5,7 +5,7 @@ import ctypes
 import os
 import sys
 
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import QTimer, Qt
 from PyQt5.QtWidgets import QApplication
 
 from app.config import load_config
@@ -39,6 +39,11 @@ def main():
 
     win = MainWindow()
     win.show()
+    if getattr(sys, "frozen", False):
+        import pyi_splash
+
+        # 进入 Qt 事件循环后再交接，避免主窗口出现前启动图就消失。
+        QTimer.singleShot(0, pyi_splash.close)
     code = app.exec_()
 
     stop_hook()
