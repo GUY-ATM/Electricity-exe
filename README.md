@@ -10,12 +10,12 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/GUY-ATM/PhoneMusicController/releases/latest"><img src="https://img.shields.io/github/v/release/GUY-ATM/PhoneMusicController?style=for-the-badge&label=RELEASE&color=7c5cff" alt="最新版本"></a>
-  <a href="https://github.com/GUY-ATM/PhoneMusicController/releases"><img src="https://img.shields.io/github/downloads/GUY-ATM/PhoneMusicController/total?style=for-the-badge&color=4c7dff" alt="下载次数"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/GUY-ATM/PhoneMusicController?style=for-the-badge&color=2ecc71" alt="开源协议"></a>
-  <img src="https://img.shields.io/badge/platform-Windows-0078d4?style=for-the-badge&logo=windows" alt="Windows">
-  <img src="https://img.shields.io/badge/python-3.9%2B-3776ab?style=for-the-badge&logo=python" alt="Python 3.9+">
-  <img src="https://img.shields.io/badge/adb-Android-3ddc84?style=for-the-badge&logo=android" alt="adb">
+  <a href="https://github.com/GUY-ATM/PhoneMusicController/releases/latest"><img src="https://img.shields.io/github/v/release/GUY-ATM/PhoneMusicController?label=RELEASE&color=7c5cff" alt="最新版本"></a>
+  <a href="https://github.com/GUY-ATM/PhoneMusicController/releases"><img src="https://img.shields.io/github/downloads/GUY-ATM/PhoneMusicController/total?color=4c7dff" alt="下载次数"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/GUY-ATM/PhoneMusicController?color=2ecc71" alt="开源协议"></a>
+  <img src="https://img.shields.io/badge/platform-Windows-0078d4?logo=windows&logoColor=white" alt="Windows">
+  <img src="https://img.shields.io/badge/python-3.9%2B-3776ab?logo=python&logoColor=white" alt="Python 3.9+">
+  <img src="https://img.shields.io/badge/adb-Android-3ddc84?logo=android&logoColor=white" alt="adb">
 </p>
 
 <p align="center">📱 手机连着电脑的时候，切歌得先摸到手机、调音量还得看音量条 —— 这个工具把这套动作搬到鼠标上：侧键切上一曲 / 下一曲，滚轮或滑杆调音量，全部通过 adb 静默下发。<br>它是一个 Windows 桌面小工具，不做音乐播放，也不接管手机的通知与蓝牙。</p>
@@ -86,7 +86,7 @@
 ## ⬇️ 下载
 
 <p align="center">
-  <a href="https://github.com/GUY-ATM/PhoneMusicController/releases/latest"><img src="https://img.shields.io/badge/⬇️%20下载-PhoneMusicController.exe-7c5cff?style=for-the-badge" alt="下载"></a>
+  <a href="https://github.com/GUY-ATM/PhoneMusicController/releases/latest"><img src="https://img.shields.io/badge/%E2%AC%87%EF%B8%8F%20%E4%B8%8B%E8%BD%BD-PhoneMusicController.exe-7c5cff" alt="下载"></a>
 </p>
 
 从 [Releases](https://github.com/GUY-ATM/PhoneMusicController/releases/latest) 下载 `PhoneMusicController.exe`，双击即可运行，不需要安装 Python。
