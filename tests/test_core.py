@@ -356,5 +356,134 @@ class BleReconnectTest(unittest.TestCase):
             ctl._schedule_ble_reconnect.assert_not_called()
 
 
+class QishuiTest(unittest.TestCase):
+    def test_fast_frame_discard(self):
+        import threading
+        from unittest.mock import patch, Mock
+        from app import qishui as q
+        images = [Mock(shape=(2400, 1080, 3)) for _ in range(3)]
+        stop = threading.Event()
+        with patch.dict(q.cfg, qishui_speed=9), patch.object(q, 'screen_cache', None), \
+                patch.object(q, '_frame', threading.local()), \
+                patch.object(q, 'screenshot', side_effect=images):
+            frames = q.FramePipeline()
+            try:
+                self.assertIs(frames.take(stop), images[0])
+                frames.pending.result(timeout=2)
+                frames.discard()
+                q.cfg['qishui_speed'] = 5
+                self.assertIs(frames.take(stop), images[2])
+                self.assertIsNone(frames.pending)
+                stop.set()
+                self.assertIsNone(frames.take(stop))
+            finally:
+                frames.close()
+
+    def test_speed_profiles(self):
+        from app import qishui as q
+        from unittest.mock import patch
+        with patch.dict(q.cfg):
+            for level, expected in [(1, (1200, 720)), (5, (100, 720)),
+                                    (7, (0, 720)), (9, (0, 608)),
+                                    (None, (100, 720)), (10, (100, 720))]:
+                q.cfg['qishui_speed'] = level
+                self.assertEqual(q.speed_profile(), expected)
+
+    """神秘小零食（汽水音乐自动看广告）：识别、区域过滤与点击链路。"""
+
+    def setUp(self):
+        from app import qishui
+        self.qishui = qishui
+        self._calls = []
+        self._old_adb_raw = qishui.adb_raw
+        qishui.screen_cache = None
+        qishui.last_click = {"target": None, "x": -1, "y": -1, "ts": 0.0}
+        qishui.click_seq = 0
+        qishui.set_screen_size(1080, 2400)
+        qishui._emit = lambda evt: self._calls.append(evt)
+
+        def fake_adb_raw(args, binary=False, timeout=20):
+            self._calls.append(("adb", list(args)))
+            if args[:1] == ["shell"] and args[1:3] == ["input", "tap"]:
+                return 0, "", ""
+            if args[:1] == ["shell"] and args[1:3] == ["input", "keyevent"]:
+                return 0, "", ""
+            return 0, (b"" if binary else ""), ""
+
+        qishui.adb_raw = fake_adb_raw
+        qishui.adb = lambda args, binary=False, timeout=20: (b"" if binary else "")
+
+    def tearDown(self):
+        self.qishui.adb_raw = self._old_adb_raw
+        self.qishui._emit = None
+
+    def _taps(self):
+        return [c[1] for c in self._calls if isinstance(c, tuple)
+                and c[0] == "adb" and c[1][:3] == ["shell", "input", "tap"]]
+
+    def test_normalize_and_fuzzy_match(self):
+        q = self.qishui
+        self.assertEqual(q.normalize_text("领取成功 ×"), "领取成功")
+        self.assertTrue(q.text_match("领取成功，关闭，按钮", "领取成功"))
+        self.assertTrue(q.text_match("领収奖励", "领取奖励"))
+        self.assertFalse(q.text_match("广告", "关闭广告"))
+        self.assertFalse(q.text_match("", "领取奖励"))
+
+    def test_reward_click_prefers_claim_over_close(self):
+        q = self.qishui
+        nodes = [
+            ("领取成功", 940, 140, 880, 100, 1040, 180),   # 右上角关闭胶囊
+            ("领取奖励", 540, 1300, 440, 1250, 640, 1350),
+        ]
+        self.assertEqual(q.match_and_click(nodes, "ocr", None), "领取奖励")
+        self.assertEqual(self._taps(), [["shell", "input", "tap", "540", "1300"]])
+
+    def test_close_and_live_enter_guard(self):
+        q = self.qishui
+        nodes = [
+            ("4s后进入直播间", 540, 2200, 100, 2160, 900, 2240),
+            ("取消", 960, 2200, 920, 2160, 1000, 2240),
+        ]
+        self.assertEqual(q.match_and_click(nodes, "ocr", None), "取消")
+        self.assertEqual(self._taps(), [["shell", "input", "tap", "960", "2200"]])
+
+    def test_out_of_roi_is_ignored(self):
+        q = self.qishui
+        nodes = [("领取奖励", 540, 200, 440, 150, 640, 250)]  # 在顶部，不在领奖区域
+        self.assertIsNone(q.match_and_click(nodes, "ocr", None))
+        self.assertEqual(self._taps(), [])
+
+    def test_skip_can_be_disabled(self):
+        q = self.qishui
+        nodes = [("跳过", 980, 120, 900, 60, 1060, 180)]
+        old = q.ENABLE_SKIP
+        try:
+            q.ENABLE_SKIP = False
+            self.assertIsNone(q.match_and_click(nodes, "ocr", None))
+            q.ENABLE_SKIP = True
+            self.assertEqual(q.match_and_click(nodes, "ocr", None), "跳过")
+        finally:
+            q.ENABLE_SKIP = old
+
+    def test_duplicate_click_suppressed_within_window(self):
+        q = self.qishui
+        nodes = [("领取奖励", 540, 1300, 440, 1250, 640, 1350)]
+        self.assertEqual(q.match_and_click(nodes, "ocr", None), "领取奖励")
+        # 3 秒内同坐标只允许点一次：第二次调用 do_click 返回 False，不会下发 tap
+        self.assertFalse(q.do_click(540, 1300, "领取奖励", "领取奖励", "ocr"))
+        self.assertEqual(len(self._taps()), 1)
+
+    def test_device_serial_is_passed_when_configured(self):
+        # 必须改 qishui 模块持有的那个 cfg 字典本体（config.cfg 可能已被别的测试替换过）
+        q = self.qishui
+        old = q.cfg.get("device", "")
+        q.cfg["device"] = "192.168.1.5:5555"
+        try:
+            base, dev = q._adb_base()
+            self.assertEqual(dev, "192.168.1.5:5555")
+        finally:
+            q.cfg["device"] = old
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -5,23 +5,27 @@ import os
 import time
 
 from PyQt5.QtCore import Qt, QTimer
-from PyQt5.QtGui import QFont
+from PyQt5.QtGui import QFont, QTextCursor
 from PyQt5.QtWidgets import (QFileDialog, QHBoxLayout, QStackedWidget,
                              QVBoxLayout, QWidget)
 
 from qfluentwidgets import (BodyLabel, CaptionLabel, FluentIcon, LineEdit,
                             PrimaryPushButton, PushButton, ScrollArea,
-                            SettingCard, SettingCardGroup, SwitchSettingCard,
-                            TextEdit, TitleLabel)
+                            SettingCard, SettingCardGroup, SwitchButton,
+                            SwitchSettingCard, TextEdit, TitleLabel)
 
 from ..adb import volume_index, volume_percent
-from ..config import (BINDING_GUIDE, binding_display, resource_path)
+from ..bus import log_q
+from ..config import BINDING_GUIDE, binding_display, resource_path, cfg, save_config
+from .. import qishui
 from .widgets import (CardsHost, DeviceCard, DeviceShowcase, Dot, OptionCard,
                       PanelHost, SectionCard, WheelSlider, hint, slide_fade_in)
 
 # 兼容旧版 qfluentwidgets：个别图标（如 BLUETOOTH）在新版本才加入，
 # 缺失时回退到语义相近、确定存在的图标，避免运行时 AttributeError。
 _ICON_BLUETOOTH = getattr(FluentIcon, "BLUETOOTH", FluentIcon.CONNECT)
+# 神秘小零食页的咖啡杯图标；旧版 qfluentwidgets 没有 CAFE 时回退到 MUSIC
+_ICON_CAFE = getattr(FluentIcon, "CAFE", FluentIcon.MUSIC)
 
 CAPTURE_HINT = (f"{BINDING_GUIDE}左键用于界面操作，不参与绑定；"
                 "录制的键盘按键会被程序独占，建议使用 F1~F12 或 Ctrl/Alt 组合键。")
@@ -587,6 +591,214 @@ class VolumePage(BasePage):
             self._pending = None
             self.valueLabel.setText("--")
             self.maxLabel.setText("")
+
+
+# ---------------------------------------------------------------------------
+# 神秘小零食：汽水音乐自动看广告
+# ---------------------------------------------------------------------------
+# 入口在「运行日志」上面（main_window.py 的导航顺序）；页面本身只管展示与转发
+# 操作，真正跑自动化的线程在 app/qishui.py 里，结果经 log_q 轮询回 UI。
+QISHUI_COLOR_RUNNING = "#c8a400"
+QISHUI_COLOR_IDLE = "#8a8a8a"
+
+
+class QishuiPage(BasePage):
+    def __init__(self, ctl, parent=None):
+        super().__init__("神秘小零食", parent)
+        self.ctl = ctl
+        self._was_running = False
+        self._state_handled = True
+
+        card = SectionCard("自动看广告", _ICON_CAFE)
+
+        statusRow = QHBoxLayout()
+        statusRow.setSpacing(8)
+        self.dot = Dot(QISHUI_COLOR_IDLE, 12)
+        self.statusLabel = BodyLabel("未运行", card)
+        statusRow.addWidget(self.dot)
+        statusRow.addWidget(self.statusLabel)
+        statusRow.addStretch(1)
+        card.vBoxLayout.addLayout(statusRow)
+
+        btnRow = QHBoxLayout()
+        btnRow.setSpacing(12)
+        self.startBtn = PrimaryPushButton(FluentIcon.PLAY, "开始运行", card)
+        self.startBtn.clicked.connect(self.on_toggle)
+        self.stopBtn = PushButton(FluentIcon.PAUSE, "停止", card)
+        self.stopBtn.clicked.connect(self.on_stop)
+        self.stopBtn.setEnabled(False)
+        btnRow.addWidget(self.startBtn)
+        btnRow.addWidget(self.stopBtn)
+        btnRow.addStretch(1)
+        card.vBoxLayout.addLayout(btnRow)
+
+        optRow = QHBoxLayout()
+        optRow.setSpacing(24)
+        self.muteSwitch = SwitchButton(card)
+        self.muteSwitch.setOnText("开")
+        self.muteSwitch.setOffText("关")
+        self.muteSwitch.setChecked(True)
+        self.muteSwitch.setToolTip("运行期间将手机媒体音量静音，停止或退出时自动恢复")
+        optRow.addWidget(BodyLabel("静音", card))
+        optRow.addWidget(self.muteSwitch)
+        self.skipSwitch = SwitchButton(card)
+        self.skipSwitch.setOnText("开")
+        self.skipSwitch.setOffText("关")
+        self.skipSwitch.setChecked(True)
+        self.skipSwitch.setToolTip("广告允许跳过时自动点「跳过」；提前跳过可能拿不到奖励，可在此关闭")
+        optRow.addWidget(BodyLabel("自动跳过", card))
+        optRow.addWidget(self.skipSwitch)
+        optRow.addStretch(1)
+        card.vBoxLayout.addLayout(optRow)
+
+        speedRow = QHBoxLayout()
+        speedRow.addWidget(BodyLabel("识别速度", card))
+        speedRow.addWidget(CaptionLabel("慢", card))
+        self.speedSlider = WheelSlider(Qt.Horizontal, 1, card)
+        self.speedSlider.setAccessibleName("识别速度")
+        self.speedSlider.setRange(1, len(qishui.SPEED_PROFILES))
+        self.speedSlider.setValue(qishui.speed_level())
+        self.speedSlider.wheelStepped.connect(
+            lambda step: self.speedSlider.setValue(self.speedSlider.value() + step))
+        speedRow.addWidget(self.speedSlider, 1)
+        speedRow.addWidget(CaptionLabel("快", card))
+        self.speedLabel = CaptionLabel("", card)
+        speedRow.addWidget(self.speedLabel)
+        card.vBoxLayout.addLayout(speedRow)
+        self._show_speed(self.speedSlider.value())
+        self.speedSlider.valueChanged.connect(self._change_speed)
+        card.vBoxLayout.addWidget(hint(
+            "5 档为默认。7–9 档并行取图、缩短点击冷却，不保存调试图。小字漏识别或误点时请降档。", card))
+
+        card.vBoxLayout.addWidget(hint(
+            "纯 UI 自动化：adb 截图 + OCR 识别汽水音乐看广告页上的按钮，"
+            "只点击界面上真实存在的「领取奖励 / 继续观看 / 领取成功 / 跳过」，"
+            "不修改 App、不伪造观看进度、不加速播放。"
+            "运行前保持手机亮屏并停在看广告页面；需开启 USB 调试，本机已安装 OCR 依赖。"
+            "OCR 引擎首次启动需加载模型，会比后续稍慢。", card))
+        self.vBoxLayout.addWidget(card)
+
+        # 实时日志：只保留最近若干行，避免无限增长
+        logCard = SectionCard("运行输出", FluentIcon.DOCUMENT)
+        self.logEdit = TextEdit(logCard)
+        self.logEdit.setReadOnly(True)
+        self.logEdit.setMinimumHeight(220)
+        self.logEdit.setPlaceholderText("运行时的识别与点击记录会显示在这里。")
+        logCard.vBoxLayout.addWidget(self.logEdit)
+        self.vBoxLayout.addWidget(logCard, 1)
+
+        # 构造时若后台线程已在跑（极少见），状态灯直接亮起
+        self._was_running = qishui.is_running()
+        self._set_controls(self._was_running)
+
+    def _show_speed(self, level):
+        delay, width = qishui.SPEED_PROFILES[level - 1]
+        if level in qishui.DET_LIMITS:
+            mode = {7: '快速', 8: '极速', 9: '极限'}[level]
+            self.speedLabel.setText(f"{level} 档 · {mode} · 检测长边 {qishui.DET_LIMITS[level]} px")
+        else:
+            self.speedLabel.setText(f"{level} 档 · 等待 {delay} ms · ≤{width} px")
+
+    def _change_speed(self, level):
+        cfg['qishui_speed'] = level
+        self._show_speed(level)
+        save_config()
+
+    def on_toggle(self):
+        if qishui.is_running():
+            self.on_stop()
+            return
+        self._start()
+
+    def _start(self):
+        self.logEdit.clear()
+        # 清掉上一轮可能残留的状态事件，避免旧提示串到新一轮
+        while True:
+            try:
+                log_q.get_nowait()
+            except Exception:
+                break
+        self._was_running = True
+        self._state_handled = False
+        self._set_controls(running=True)
+        started = qishui.start({"mute": self.muteSwitch.isChecked(),
+                                "skip": self.skipSwitch.isChecked()},
+                               self._on_event)
+        if not started:
+            self._set_controls(running=False)
+
+    def on_stop(self):
+        if not qishui.is_running():
+            self._set_controls(running=False)
+            return
+        self.statusLabel.setText("正在停止…")
+        self.dot.setColor(QISHUI_COLOR_RUNNING)
+        qishui.stop()
+
+    def _set_controls(self, running):
+        self.startBtn.setEnabled(not running)
+        self.stopBtn.setEnabled(running)
+        self.startBtn.setText("开始运行")
+        self.statusLabel.setText("运行中…" if running else "未运行")
+        self.dot.setColor(QISHUI_COLOR_RUNNING if running else QISHUI_COLOR_IDLE)
+        self.muteSwitch.setEnabled(not running)
+        self.skipSwitch.setEnabled(not running)
+
+    def _on_event(self, evt):
+        """后台线程回调：只往总线里放，不碰 Qt 控件。"""
+        log_q.put(evt)
+
+    MAX_LOG_LINES = 600   # 只保留最近若干行，长时间运行也不会让文本框无限膨胀
+
+    def append(self, text):
+        self.logEdit.append(text)
+        doc = self.logEdit.document()
+        over = doc.blockCount() - self.MAX_LOG_LINES
+        if over > 0:
+            cursor = self.logEdit.textCursor()
+            cursor.movePosition(QTextCursor.Start)
+            cursor.movePosition(QTextCursor.NextBlock, QTextCursor.KeepAnchor, over)
+            cursor.removeSelectedText()
+        # 自动滚到最新一行
+        bar = self.logEdit.verticalScrollBar()
+        bar.setValue(bar.maximum())
+
+    def poll(self):
+        """由主窗口定时器调用：排空事件队列并刷新界面。"""
+        events = []
+        while True:
+            try:
+                events.append(log_q.get_nowait())
+            except Exception:
+                break
+        # 线程可能已经自己结束（无设备 / 被拦截 / 异常），先看线程真实状态；
+        # 这样状态事件与兜底只生效一次，不会把「已停止」之类的提示冲掉。
+        alive = qishui.is_running()
+        if not alive and self._was_running:
+            self._was_running = False
+            self._state_handled = False
+        for evt in events:
+            kind = evt[0] if evt else ""
+            if kind == "log":
+                self.append(self._stamp(evt[1]))
+            elif kind == "state":
+                self._apply_state(evt[1], evt[2])
+                self._state_handled = True
+        if not alive and not self._state_handled:
+            self._state_handled = True
+            self._apply_state(False)
+
+    @staticmethod
+    def _stamp(text):
+        return f"[{time.strftime('%H:%M:%S')}] {text}"
+
+    def _apply_state(self, running, text=None):
+        self._set_controls(running)
+        if text:
+            self.statusLabel.setText(text)
+            # 结束后状态色回到灰
+            if not running:
+                self.dot.setColor(QISHUI_COLOR_IDLE)
 
 
 # ---------------------------------------------------------------------------

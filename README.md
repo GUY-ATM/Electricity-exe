@@ -69,6 +69,7 @@
 - 🖱️ **托盘图标滚轮调音量** — 程序常驻任务栏通知区域，鼠标移到图标上滚动滚轮即可按 1% 调节。图标右下角的两个小点分别表示**手机（adb）**与**屏幕（ESP32）**两条通道：绿=手机已连、蓝=屏幕已连、灰=未连；悬停提示与右键菜单首行会写明「只连了屏幕 / 只连了手机 / 两者都连 / 都没连」。右键菜单可调出主界面、重读音量、静音或退出。
 - 🔌 **USB 与 WiFi 连接** — 数据线直连，或 `adb tcpip 5555` 后填 `手机IP:5555`；自动检测设备，支持手动指定 `adb.exe` 路径。
 - 🔒 **未连接即冻结** — 没有连接设备时，播放、音量、绑定按钮与全局按键全部失效，不会误触发。
+- 添加神秘小零食功能
 - 📋 **可复制的运行日志** — 连接、同步、绑定与 adb 报错都进日志页，一键复制排查。
 - 🎨 **Fluent 界面** — 深色 / 浅色 / 跟随系统主题可记忆，标题栏按钮随主题自适应。
 
@@ -111,12 +112,12 @@
 
 ## 🛠️ 从源码运行
 
-需要 Python 3.9 及以上（开发与打包环境为 3.13），以及 PyQt5、PyQt-Fluent-Widgets、bleak（ESP32 BLE 直连）；adb 可用 Android SDK 自带的，也可在设置页指定路径。
+需要 Python 3.9 及以上（开发与打包环境为 3.13），以及 PyQt5、PyQt-Fluent-Widgets、bleak（ESP32 BLE 直连）；「神秘小零食」还需要 `opencv-python`、`numpy`、`rapidocr-onnxruntime`（OCR 引擎）；adb 可用 Android SDK 自带的，也可在设置页指定路径。
 
 ```sh
 git clone https://github.com/GUY-ATM/PhoneMusicController.git
 cd PhoneMusicController
-pip install PyQt5 PyQt-Fluent-Widgets bleak
+pip install PyQt5 PyQt-Fluent-Widgets bleak opencv-python numpy rapidocr-onnxruntime
 python phone_music_controller.py
 ```
 
@@ -160,12 +161,13 @@ PhoneMusicController/
 ├── app/
 │   ├── config.py              # 配置读写、按键绑定解析与显示
 │   ├── adb.py                 # adb 查找、命令下发、音量读写
+│   ├── qishui.py              # 神秘小零食
 │   ├── ble.py                 # ESP32 BLE 直连（bleak）：扫描、连接、下发命令
 │   ├── bus.py                 # 线程间队列与连接状态
 │   ├── worker.py              # adb / BLE 串行执行线程
 │   ├── input_hooks.py         # 鼠标 / 键盘低级钩子、媒体键、按键录制与托盘滚轮
 │   ├── tray.py                # 图标、右键菜单与图标屏幕位置
-│   └── ui/                    # 主窗口与五个页面
+│   └── ui/                    # 主窗口与六个页面
 ├── tests/test_core.py         # 核心逻辑单元测试
 ├── legacy/                    # 迁移前的 Tkinter 版本备份
 ├── assets/                    # 连接页的设备展示图（透明 PNG，原样打包）

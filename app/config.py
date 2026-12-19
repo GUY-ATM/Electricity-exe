@@ -128,6 +128,7 @@ def is_valid_binding(binding):
 
 
 DEFAULT_CONFIG = {
+    "qishui_speed": 5,       # 神秘小零食识别速度，1 至 9 档
     "adb_path": "",          # 留空则自动查找
     "device": "",            # 设备序列号或 "ip:port"；USB 连接留空
     "prev_button": "x1",     # 上一曲绑定：鼠标按键标识或 vk:xx

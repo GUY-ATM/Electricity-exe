@@ -19,7 +19,7 @@ from ..config import (binding_display, cfg, is_valid_binding, resource_path,
                       save_config)
 from ..tray import TrayIcon
 from .pages import (BLE_HINT_DEFAULT, DevicePage, LogPage, PlaybackPage,
-                    SettingsPage, VolumePage)
+                    QishuiPage, SettingsPage, VolumePage, _ICON_CAFE)
 
 # 直接改 z 序用的常量（SetWindowPos）
 HWND_TOPMOST = -1
@@ -77,12 +77,14 @@ class MainWindow(FluentWindow):
         self.devicePage = DevicePage(self)
         self.playbackPage = PlaybackPage(self)
         self.volumePage = VolumePage(self)
+        self.qishuiPage = QishuiPage(self)
         self.logPage = LogPage(self)
         self.settingsPage = SettingsPage(self)
 
         self.addSubInterface(self.devicePage, FluentIcon.CONNECT, "连接设备")
         self.addSubInterface(self.playbackPage, FluentIcon.MUSIC, "播放控制")
         self.addSubInterface(self.volumePage, FluentIcon.MIX_VOLUMES, "音量")
+        self.addSubInterface(self.qishuiPage, _ICON_CAFE, "神秘小零食")
         self.addSubInterface(self.logPage, FluentIcon.DOCUMENT, "运行日志")
         self.addSubInterface(self.settingsPage, FluentIcon.SETTING, "设置",
                              NavigationItemPosition.BOTTOM)
@@ -489,6 +491,11 @@ class MainWindow(FluentWindow):
             except Exception:
                 break
             self.volumePage.on_wheel(step)
+        # 神秘小零食：排空后台线程的日志/状态事件，并刷新运行指示灯
+        # （用 getattr 兜底：单元测试里的 Controller 替身没有这个页面）
+        qishui_page = getattr(self, "qishuiPage", None)
+        if qishui_page is not None:
+            qishui_page.poll()
         # BLE 掉线（ESP32 掉电 / 走出范围）：托盘与 ESP 页要跟着变。
         # 少了这一步，"已连接"会一直挂着，热键发出去全部失败，
         # 用户只会觉得"按键没反应"，看不出是链路断了。
@@ -638,6 +645,12 @@ class MainWindow(FluentWindow):
 
     def closeEvent(self, e):
         self.timer.stop()
+        # 退出时通知后台自动化线程停止：它会恢复手机音量再结束
+        try:
+            from .. import qishui
+            qishui.stop()
+        except Exception:
+            pass
         input_hooks.capture_action["which"] = None
         input_hooks.set_tray_rect(None)
         self.tray.hide()

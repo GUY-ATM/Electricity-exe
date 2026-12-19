@@ -56,6 +56,17 @@ for _sub in ('winrt.runtime', 'winrt.windows.foundation',
              'winrt.windows.devices.bluetooth.advertisement',
              'winrt.windows.devices.bluetooth.genericattributeprofile'):
     hiddenimports += collect_submodules(_sub)
+# 神秘小零食（汽水音乐自动看广告）：adb 截图 + RapidOCR 识别。
+# RapidOCR 的 onnx 模型随包一起放在 rapidocr_onnxruntime/models 下，
+# 必须整包收进去；onnxruntime 自带 DLL，collect_all 一并带上，
+# 缺失时界面会提示“OCR 不可用”，功能无法运行。
+for _pkg in ('rapidocr_onnxruntime', 'onnxruntime'):
+    tmp_ret = collect_all(_pkg)
+    if not tmp_ret[2]:
+        raise RuntimeError(f'Missing OCR dependency: {_pkg}')
+    datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+# 其余：cv2 / numpy 已有官方 hook，按需引入即可
+hiddenimports += ['cv2', 'numpy']
 hiddenimports = sorted(set(hiddenimports))
 # 窗口、托盘与 EXE 统一使用 music 图标（黑底 + 纯白音符）
 datas += [('music.png', '.'), ('music.ico', '.')]
@@ -72,10 +83,22 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    # 本机 site-packages 里还装着 PySide6 / Jupyter 等无关包，collect_all 容易把
+    # 别的 Qt 绑定或重型分析库的 hook 一起拉进来（PyInstaller 会因同时收集到
+    # PyQt5 与 PySide6 而中止）。这里显式排除与本程序无关的重型包与另一种 Qt 绑定。
+    excludes=['PySide6', 'PyQt6', 'IPython', 'ipykernel', 'jupyter', 'jupyter_client',
+              'jupyter_core', 'jupyterlab', 'debugpy', 'matplotlib', 'scipy', 'pandas'],
     noarchive=False,
     optimize=0,
 )
+# Qt 和 WinRT 各自带旧版 DLL，只保留构建机上已验证的统一版本。
+import os
+runtime = Path(os.environ['SystemRoot']) / 'System32' / 'msvcp140.dll'
+if not runtime.is_file():
+    raise FileNotFoundError(runtime)
+for entries in (a.binaries, a.datas):
+    entries[:] = [item for item in entries if Path(item[0]).name.lower() != 'msvcp140.dll']
+a.binaries.append(('msvcp140.dll', str(runtime), 'BINARY'))
 pyz = PYZ(a.pure)
 
 # 由引导程序在单文件 EXE 解包时显示启动图，而不是等到 Qt 加载完成。

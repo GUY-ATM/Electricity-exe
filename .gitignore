@@ -12,6 +12,9 @@ __pycache__/
 *.egg-info/
 .venv/
 
+# 神秘小零食命中时的标注截图（运行时生成）
+debug_clicks/
+
 # 本地工作区数据（开发记录、临时脚本）
 .workbuddy/
 tmp_*.py
